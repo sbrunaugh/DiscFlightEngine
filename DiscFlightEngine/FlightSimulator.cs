@@ -1,0 +1,234 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using DiscFlightEngine.Internal;
+
+namespace DiscFlightEngine
+{
+    /// <summary>
+    /// Deterministic, stateless ODE flight simulator for a flying disc.
+    /// Coordinate convention: Y-up, +Z forward, +X right.
+    /// </summary>
+    public static class FlightSimulator
+    {
+        private const float GravityMps2 = 9.81f;
+        private const float AirDensityKgPerM3 = 1.225f;
+
+        private readonly struct StateDerivative
+        {
+            public Vector3 PositionDot { get; }
+            public Vector3 VelocityDot { get; }
+            public Quaternion OrientationDot { get; }
+            public Vector3 AngularVelocityDot { get; }
+            public float SpinRateDot { get; }
+
+            public StateDerivative(
+                Vector3 positionDot,
+                Vector3 velocityDot,
+                Quaternion orientationDot,
+                Vector3 angularVelocityDot,
+                float spinRateDot)
+            {
+                PositionDot = positionDot;
+                VelocityDot = velocityDot;
+                OrientationDot = orientationDot;
+                AngularVelocityDot = angularVelocityDot;
+                SpinRateDot = spinRateDot;
+            }
+        }
+
+        /// <summary>
+        /// Simulates a full flight line from <see cref="ThrowParameters"/> until
+        /// <see cref="DiscState.Position"/>.Y drops to or below <paramref name="minHeightY"/>,
+        /// or <paramref name="maxDurationSec"/> is reached.
+        /// </summary>
+        public static IReadOnlyList<FlightPoint> CalculateLaunch(
+            ThrowParameters throwParams,
+            DiscProperties disc,
+            float stepIntervalSec = 1f / 120f,
+            float maxDurationSec = 15f,
+            float minHeightY = 0f,
+            Vector3 windVelocity = default)
+        {
+            DiscState initialState = DiscState.FromThrow(throwParams);
+            return SimulateFrom(initialState, disc, stepIntervalSec, maxDurationSec, minHeightY, windVelocity);
+        }
+
+        private static IReadOnlyList<FlightPoint> SimulateFrom(
+            DiscState initialState,
+            DiscProperties disc,
+            float stepIntervalSec,
+            float maxDurationSec,
+            float minHeightY,
+            Vector3 windVelocity)
+        {
+            Validation.RequirePositiveUpTo(stepIntervalSec, 0.1f, nameof(stepIntervalSec));
+            Validation.RequirePositiveUpTo(maxDurationSec, 120f, nameof(maxDurationSec));
+            Validation.RequireFinite(minHeightY, nameof(minHeightY));
+            Validation.RequireFinite(windVelocity, nameof(windVelocity));
+
+            var profile = AerodynamicProfile.FromDiscProperties(disc);
+            int maxSteps = (int)MathF.Ceiling(maxDurationSec / stepIntervalSec);
+            var points = new List<FlightPoint>(Math.Min(maxSteps + 1, 2048));
+
+            DiscState current = initialState;
+            float elapsed = 0f;
+            points.Add(new FlightPoint(elapsed, current));
+
+            for (int i = 0; i < maxSteps; i++)
+            {
+                current = StepInternal(current, profile, stepIntervalSec, windVelocity);
+                elapsed += stepIntervalSec;
+                points.Add(new FlightPoint(elapsed, current));
+
+                if (current.Position.Y <= minHeightY && elapsed > 0f)
+                {
+                    break;
+                }
+            }
+
+            return points;
+        }
+
+        private static DiscState StepInternal(
+            DiscState state,
+            in AerodynamicProfile profile,
+            float dt,
+            Vector3 windVelocity)
+        {
+            StateDerivative k1 = EvaluateDerivative(state, profile, windVelocity);
+            StateDerivative k2 = EvaluateDerivative(AddScaled(state, k1, dt * 0.5f), profile, windVelocity);
+            StateDerivative k3 = EvaluateDerivative(AddScaled(state, k2, dt * 0.5f), profile, windVelocity);
+            StateDerivative k4 = EvaluateDerivative(AddScaled(state, k3, dt), profile, windVelocity);
+
+            Vector3 nextPos = state.Position + (dt / 6f) * (k1.PositionDot + 2f * k2.PositionDot + 2f * k3.PositionDot + k4.PositionDot);
+            Vector3 nextVel = state.Velocity + (dt / 6f) * (k1.VelocityDot + 2f * k2.VelocityDot + 2f * k3.VelocityDot + k4.VelocityDot);
+            Vector3 nextAngVel = state.AngularVelocity + (dt / 6f) * (k1.AngularVelocityDot + 2f * k2.AngularVelocityDot + 2f * k3.AngularVelocityDot + k4.AngularVelocityDot);
+            float nextSpin = state.SpinRateRadPerSec + (dt / 6f) * (k1.SpinRateDot + 2f * k2.SpinRateDot + 2f * k3.SpinRateDot + k4.SpinRateDot);
+
+            Quaternion qDot = new Quaternion(
+                (k1.OrientationDot.X + 2f * k2.OrientationDot.X + 2f * k3.OrientationDot.X + k4.OrientationDot.X) / 6f,
+                (k1.OrientationDot.Y + 2f * k2.OrientationDot.Y + 2f * k3.OrientationDot.Y + k4.OrientationDot.Y) / 6f,
+                (k1.OrientationDot.Z + 2f * k2.OrientationDot.Z + 2f * k3.OrientationDot.Z + k4.OrientationDot.Z) / 6f,
+                (k1.OrientationDot.W + 2f * k2.OrientationDot.W + 2f * k3.OrientationDot.W + k4.OrientationDot.W) / 6f);
+
+            Quaternion nextOrientation = Quaternion.Normalize(new Quaternion(
+                state.Orientation.X + dt * qDot.X,
+                state.Orientation.Y + dt * qDot.Y,
+                state.Orientation.Z + dt * qDot.Z,
+                state.Orientation.W + dt * qDot.W));
+
+            return new DiscState(nextPos, nextVel, nextOrientation, nextAngVel, nextSpin);
+        }
+
+        private static DiscState AddScaled(DiscState state, in StateDerivative d, float scale)
+        {
+            Quaternion q = Quaternion.Normalize(new Quaternion(
+                state.Orientation.X + scale * d.OrientationDot.X,
+                state.Orientation.Y + scale * d.OrientationDot.Y,
+                state.Orientation.Z + scale * d.OrientationDot.Z,
+                state.Orientation.W + scale * d.OrientationDot.W));
+
+            return new DiscState(
+                state.Position + scale * d.PositionDot,
+                state.Velocity + scale * d.VelocityDot,
+                q,
+                state.AngularVelocity + scale * d.AngularVelocityDot,
+                state.SpinRateRadPerSec + scale * d.SpinRateDot);
+        }
+
+        private static StateDerivative EvaluateDerivative(
+            DiscState state,
+            in AerodynamicProfile profile,
+            Vector3 windVelocity)
+        {
+            Vector3 gravityForce = new Vector3(0f, -profile.MassKg * GravityMps2, 0f);
+            Vector3 relVel = state.Velocity - windVelocity;
+            float speedSq = relVel.LengthSquared();
+
+            Vector3 aeroForce = Vector3.Zero;
+            Vector3 aeroTorque = Vector3.Zero;
+            float spinRateDot = 0f;
+
+            Vector3 discUp = Vector3.Normalize(Vector3.Transform(Vector3.UnitY, state.Orientation));
+
+            if (speedSq > 1e-6f)
+            {
+                float speed = MathF.Sqrt(speedSq);
+                Vector3 vHat = relVel / speed;
+                float qDyn = 0.5f * AirDensityKgPerM3 * speedSq * profile.AreaM2;
+
+                // Angle of attack: positive when disc nose is pitched up relative to airflow.
+                float sinAlpha = Clamp(-Vector3.Dot(vHat, discUp), -1f, 1f);
+                float alpha = MathF.Asin(sinAlpha);
+
+                // Lift & Drag coefficients (with smooth high-angle stall roll-off).
+                float stallBlend = MathF.Cos(alpha);
+                float cL = (profile.LiftCoeffZero + profile.LiftCoeffAlpha * sinAlpha) * stallBlend;
+                float cD = profile.DragCoeffZero + profile.DragCoeffInduced * (sinAlpha * sinAlpha);
+
+                Vector3 dragForce = -qDyn * cD * vHat;
+
+                Vector3 liftDirRaw = discUp - Vector3.Dot(discUp, vHat) * vHat;
+                float liftDirLenSq = liftDirRaw.LengthSquared();
+                Vector3 liftForce = liftDirLenSq > 1e-8f
+                    ? qDyn * cL * (liftDirRaw / MathF.Sqrt(liftDirLenSq))
+                    : Vector3.Zero;
+
+                aeroForce = liftForce + dragForce;
+
+                // Lateral axis perpendicular to airflow and disc normal.
+                // For +Z velocity and +Y discUp, Cross(discUp, vHat) = +X (right).
+                Vector3 lateralRaw = Vector3.Cross(discUp, vHat);
+                float lateralLenSq = lateralRaw.LengthSquared();
+                if (lateralLenSq > 1e-8f)
+                {
+                    Vector3 lateralAxis = lateralRaw / MathF.Sqrt(lateralLenSq);
+
+                    // Speed ratio determines high-speed Turn vs. low-speed Fade balance.
+                    float speedRatio = speed / profile.ReferenceSpeedMps;
+                    float highSpeedWeight = Clamp(speedRatio * speedRatio, 0f, 1.5f);
+                    float lowSpeedWeight = Clamp(1.1f - speedRatio * 0.65f, 0.1f, 1.2f);
+
+                    // Positive pitchMoment = nose-down torque (+lateralAxis) -> Fade.
+                    // Negative pitchMoment = nose-up torque (-lateralAxis) -> Turn.
+                    float cM = (profile.FadeStrength * lowSpeedWeight) - (profile.TurnStrength * highSpeedWeight);
+                    float pitchTorqueMag = qDyn * profile.DiameterM * cM;
+
+                    aeroTorque = lateralAxis * pitchTorqueMag;
+                }
+
+                // Gentle skin-friction spin decay.
+                spinRateDot = -profile.SpinDecayCoeff * speed * state.SpinRateRadPerSec;
+            }
+
+            Vector3 totalForce = gravityForce + aeroForce;
+            Vector3 accel = totalForce / profile.MassKg;
+
+            // Gyroscopic angular momentum L = I_spin * spinRate * discUp
+            Vector3 spinMomentum = discUp * (profile.MomentOfInertiaSpin * state.SpinRateRadPerSec);
+            Vector3 dampingTorque = -profile.AngularDampingCoeff * state.AngularVelocity;
+            Vector3 gyroCross = Vector3.Cross(state.AngularVelocity, spinMomentum);
+
+            Vector3 angularAccel = (aeroTorque + dampingTorque - gyroCross) / profile.MomentOfInertiaTransverse;
+
+            // Quaternion derivative: qDot = 0.5 * Omega_quat * q
+            Quaternion omegaQuat = new Quaternion(state.AngularVelocity.X, state.AngularVelocity.Y, state.AngularVelocity.Z, 0f);
+            Quaternion orientationDot = (omegaQuat * state.Orientation) * 0.5f;
+
+            return new StateDerivative(
+                positionDot: state.Velocity,
+                velocityDot: accel,
+                orientationDot: orientationDot,
+                angularVelocityDot: angularAccel,
+                spinRateDot: spinRateDot);
+        }
+
+        private static float Clamp(float value, float min, float max)
+        {
+            if (value < min) return min;
+            if (value > max) return max;
+            return value;
+        }
+    }
+}

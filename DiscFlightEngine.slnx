@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="DiscFlightEngine.Tests/DiscFlightEngine.Tests.csproj" />
+  <Project Path="DiscFlightEngine/DiscFlightEngine.csproj" />
+</Solution>

@@ -162,10 +162,17 @@ namespace DiscFlightEngine
                 float sinAlpha = Clamp(-Vector3.Dot(vHat, discUp), -1f, 1f);
                 float alpha = MathF.Asin(sinAlpha);
 
-                // Lift & Drag coefficients (with smooth high-angle stall roll-off).
-                float stallBlend = MathF.Cos(alpha);
-                float cL = (profile.LiftCoeffZero + profile.LiftCoeffAlpha * sinAlpha) * stallBlend;
-                float cD = profile.DragCoeffZero + profile.DragCoeffInduced * (sinAlpha * sinAlpha);
+                // Lift & Drag coefficients: smooth stall roll-off past ~17 deg (~0.30 rad),
+                // with circular-planform induced drag (k_i * C_L^2) and high-alpha separation drag.
+                const float stallAlphaRad = 0.30f;
+                float absAlpha = MathF.Abs(alpha);
+                float stallExcess = MathF.Max(0f, absAlpha - stallAlphaRad);
+                float stallFactor = MathF.Cos(alpha) * MathF.Exp(-4.5f * stallExcess * stallExcess);
+
+                float cL = (profile.LiftCoeffZero + profile.LiftCoeffAlpha * sinAlpha) * stallFactor;
+                float cD = profile.DragCoeffZero
+                    + profile.InducedDragFactor * (cL * cL)
+                    + profile.FormDragCoeff * (sinAlpha * sinAlpha);
 
                 Vector3 dragForce = -qDyn * cD * vHat;
 
@@ -185,14 +192,23 @@ namespace DiscFlightEngine
                 {
                     Vector3 lateralAxis = lateralRaw / MathF.Sqrt(lateralLenSq);
 
-                    // Speed ratio determines high-speed Turn vs. low-speed Fade balance.
+                    // Speed ratio and angle of attack govern high-speed Turn vs. low-speed / stall Fade.
                     float speedRatio = speed / profile.ReferenceSpeedMps;
-                    float highSpeedWeight = Clamp(speedRatio * speedRatio, 0f, 1.5f);
-                    float lowSpeedWeight = Clamp(1.1f - speedRatio * 0.65f, 0.1f, 1.2f);
+                    float highSpeedWeight = Clamp(speedRatio * speedRatio, 0f, 1.35f);
+
+                    float speedDeficit = MathF.Max(0f, 1.05f - speedRatio);
+                    float lowSpeedWeight = Clamp(
+                        0.05f + 1.55f * speedDeficit * speedDeficit + 1.15f * MathF.Max(0f, sinAlpha),
+                        0.05f,
+                        2.4f);
+
+                    // Baseline aerodynamic stall fade when angle of attack grows high at low speed.
+                    float alphaFade = 0.024f * MathF.Max(0f, sinAlpha - 0.14f);
 
                     // Positive pitchMoment = nose-down torque (+lateralAxis) -> Fade.
                     // Negative pitchMoment = nose-up torque (-lateralAxis) -> Turn.
-                    float cM = (profile.FadeStrength * lowSpeedWeight) - (profile.TurnStrength * highSpeedWeight);
+                    float cM = (profile.FadeStrength * lowSpeedWeight + alphaFade)
+                        - (profile.TurnStrength * highSpeedWeight);
                     float pitchTorqueMag = qDyn * profile.DiameterM * cM;
 
                     aeroTorque = lateralAxis * pitchTorqueMag;

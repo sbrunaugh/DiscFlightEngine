@@ -16,7 +16,8 @@ namespace DiscFlightEngine.Internal
         public float LiftCoeffZero { get; }
         public float LiftCoeffAlpha { get; }
         public float DragCoeffZero { get; }
-        public float DragCoeffInduced { get; }
+        public float InducedDragFactor { get; }
+        public float FormDragCoeff { get; }
 
         public float TurnStrength { get; }
         public float FadeStrength { get; }
@@ -33,7 +34,8 @@ namespace DiscFlightEngine.Internal
             float liftCoeffZero,
             float liftCoeffAlpha,
             float dragCoeffZero,
-            float dragCoeffInduced,
+            float inducedDragFactor,
+            float formDragCoeff,
             float turnStrength,
             float fadeStrength,
             float referenceSpeedMps,
@@ -48,7 +50,8 @@ namespace DiscFlightEngine.Internal
             LiftCoeffZero = liftCoeffZero;
             LiftCoeffAlpha = liftCoeffAlpha;
             DragCoeffZero = dragCoeffZero;
-            DragCoeffInduced = dragCoeffInduced;
+            InducedDragFactor = inducedDragFactor;
+            FormDragCoeff = formDragCoeff;
             TurnStrength = turnStrength;
             FadeStrength = fadeStrength;
             ReferenceSpeedMps = referenceSpeedMps;
@@ -67,20 +70,25 @@ namespace DiscFlightEngine.Internal
             float moiSpin = disc.MassKg * radius * radius * rimFactor;
             float moiTransverse = moiSpin * 0.52f;
 
-            // Faster discs have lower profile drag and slightly flatter lift offset.
-            float dragZero = 0.058f - 0.022f * speedNorm;
-            float dragInduced = 0.55f - 0.15f * speedNorm;
-            float liftZero = 0.13f + 0.10f * glideNorm;
-            float liftAlpha = 2.2f + 1.0f * glideNorm;
+            // Faster, sharper-rimmed discs have lower zero-alpha profile drag (0.080 putter -> 0.036 14-speed).
+            float dragZero = 0.080f - 0.044f * speedNorm;
+            // Low-aspect-ratio circular wing induced drag factor k_i = 1 / (pi * e * AR).
+            float inducedDragFactor = 0.45f - 0.07f * glideNorm - 0.03f * speedNorm;
+            // High-alpha flow-separation / bluff-body form drag.
+            float formDragCoeff = 1.45f;
 
-            // Expected cruising speed scales with Speed rating (~13 m/s for putter, ~28 m/s for 14-speed).
-            float referenceSpeedMps = 12f + 16f * speedNorm;
+            // Restrained zero-alpha lift and realistic golf-disc lift slope (~1.40..1.95 / rad).
+            float liftZero = 0.068f + 0.072f * glideNorm - 0.014f * speedNorm;
+            float liftAlpha = 1.40f + 0.55f * glideNorm;
 
-            // Turn: negative Turn rating (-5..+1) -> positive turn tendency when negative.
+            // Expected cruising speed scales with Speed rating (13 m/s for 1-speed -> 28 m/s for 14-speed).
+            float referenceSpeedMps = 13f + 15f * speedNorm;
+
+            // Turn: negative Turn rating (-5..+1) -> positive turn tendency at high speed.
             // Positive Turn (+1) resists turning over.
-            float turnStrength = -disc.Turn * 0.014f;
+            float turnStrength = -disc.Turn * 0.0058f;
 
-            // Fade: 0..5 -> stronger nose-down / left-banking moment at low speed.
+            // Fade: 0..5 -> nose-down / banking moment as speed drops or angle of attack climbs.
             float fadeStrength = MathF.Max(0f, disc.Fade) * 0.018f;
 
             return new AerodynamicProfile(
@@ -91,12 +99,13 @@ namespace DiscFlightEngine.Internal
                 liftCoeffZero: liftZero,
                 liftCoeffAlpha: liftAlpha,
                 dragCoeffZero: dragZero,
-                dragCoeffInduced: dragInduced,
+                inducedDragFactor: inducedDragFactor,
+                formDragCoeff: formDragCoeff,
                 turnStrength: turnStrength,
                 fadeStrength: fadeStrength,
                 referenceSpeedMps: referenceSpeedMps,
-                spinDecayCoeff: 0.0020f,
-                angularDampingCoeff: 0.003f);
+                spinDecayCoeff: 0.0030f,
+                angularDampingCoeff: 0.0035f);
         }
 
         private static float Clamp(float value, float min, float max)

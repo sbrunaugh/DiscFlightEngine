@@ -156,4 +156,97 @@ public class FlightSimulatorTests
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             FlightSimulator.CalculateLaunch(throwParams, disc, minHeightY: minHeightY));
     }
+
+    [Fact]
+    public void LowSpeedAndNeutralThrows_DropDecisivelyInsteadOfFloating()
+    {
+        var straightMid = new DiscProperties(speed: 5, glide: 5, turn: -0.5f, fade: 1);
+        var midThrow = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: 9f * MathF.PI / 180f,
+            hyzerAngleRad: 0f,
+            noseAngleRad: 0f,
+            speedMps: 23.8f,
+            spinRateRadPerSec: -91.6f);
+
+        var midFlight = FlightSimulator.CalculateLaunch(midThrow, straightMid);
+        var midLast = midFlight[midFlight.Count - 1];
+        Assert.True(midLast.TimeSec < 6.0f, $"Expected mid hang time < 6.0s, got {midLast.TimeSec:F2}s");
+        Assert.True(midLast.State.Velocity.Y < -3.0f, $"Expected decisive descent rate, got vy={midLast.State.Velocity.Y:F2} m/s");
+
+        var usFairway = new DiscProperties(speed: 7, glide: 6, turn: -2.5f, fade: 1);
+        var softThrow = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: 9f * MathF.PI / 180f,
+            hyzerAngleRad: 0f,
+            noseAngleRad: 0f,
+            speedMps: 14.0f,
+            spinRateRadPerSec: -53.9f);
+
+        var softFlight = FlightSimulator.CalculateLaunch(softThrow, usFairway);
+        var softLast = softFlight[softFlight.Count - 1];
+        Assert.True(softLast.TimeSec < 3.2f, $"Expected soft throw hang time < 3.2s, got {softLast.TimeSec:F2}s");
+        Assert.True(softLast.State.Position.Z < 35f, $"Expected soft throw distance < 35m, got {softLast.State.Position.Z:F1}m");
+    }
+
+    [Fact]
+    public void NoseUpRelease_StallsShorterThanFlatRelease()
+    {
+        var straightMid = new DiscProperties(speed: 5, glide: 5, turn: -0.5f, fade: 1);
+        float launchRad = 9f * MathF.PI / 180f;
+
+        var flatThrow = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: launchRad,
+            hyzerAngleRad: 0f,
+            noseAngleRad: 0f,
+            speedMps: 20f,
+            spinRateRadPerSec: -77f);
+
+        var noseUpThrow = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: launchRad,
+            hyzerAngleRad: 0f,
+            noseAngleRad: 8f * MathF.PI / 180f,
+            speedMps: 20f,
+            spinRateRadPerSec: -77f);
+
+        var flatFlight = FlightSimulator.CalculateLaunch(flatThrow, straightMid);
+        var noseUpFlight = FlightSimulator.CalculateLaunch(noseUpThrow, straightMid);
+
+        var flatPos = flatFlight[flatFlight.Count - 1].State.Position;
+        var noseUpPos = noseUpFlight[noseUpFlight.Count - 1].State.Position;
+        float flatDist = MathF.Sqrt(flatPos.X * flatPos.X + flatPos.Z * flatPos.Z);
+        float noseUpDist = MathF.Sqrt(noseUpPos.X * noseUpPos.X + noseUpPos.Z * noseUpPos.Z);
+
+        Assert.True(noseUpDist < flatDist, $"Expected nose-up ({noseUpDist:F1}m) < flat ({flatDist:F1}m)");
+    }
+
+    [Fact]
+    public void HighSpeedDriver_OutfliesPutterAtHighArmSpeed()
+    {
+        var driver = new DiscProperties(speed: 12, glide: 5, turn: -1, fade: 3);
+        var putter = new DiscProperties(speed: 2, glide: 3, turn: 0, fade: 1);
+
+        var throwParams = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: 9f * MathF.PI / 180f,
+            hyzerAngleRad: 0f,
+            noseAngleRad: 0f,
+            speedMps: 28f,
+            spinRateRadPerSec: -107.8f);
+
+        var driverPos = FlightSimulator.CalculateLaunch(throwParams, driver).Last().State.Position;
+        var putterPos = FlightSimulator.CalculateLaunch(throwParams, putter).Last().State.Position;
+
+        float driverDist = MathF.Sqrt(driverPos.X * driverPos.X + driverPos.Z * driverPos.Z);
+        float putterDist = MathF.Sqrt(putterPos.X * putterPos.X + putterPos.Z * putterPos.Z);
+
+        Assert.True(driverDist > putterDist, $"Expected driver ({driverDist:F1}m) > putter ({putterDist:F1}m)");
+    }
 }

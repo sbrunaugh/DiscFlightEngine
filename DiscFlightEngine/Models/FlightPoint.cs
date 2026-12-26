@@ -11,10 +11,14 @@ namespace DiscFlightEngine
         /// <summary>Disc state at <see cref="TimeSec"/>.</summary>
         public DiscState State { get; }
 
-        public FlightPoint(float timeSec, DiscState state)
+        /// <summary>Motion phase at <see cref="TimeSec"/>.</summary>
+        public FlightPhase Phase { get; }
+
+        public FlightPoint(float timeSec, DiscState state, FlightPhase phase = FlightPhase.Airborne)
         {
             TimeSec = timeSec;
             State = state;
+            Phase = phase;
         }
     }
 }

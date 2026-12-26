@@ -85,8 +85,10 @@ namespace DiscFlightEngine.Internal
             float referenceSpeedMps = 13f + 15f * speedNorm;
 
             // Turn: negative Turn rating (-5..+1) -> positive turn tendency at high speed.
-            // Positive Turn (+1) resists turning over.
-            float turnStrength = -disc.Turn * 0.0058f;
+            // Wider-rimmed, higher-speed discs carry a larger aerodynamic moment arm,
+            // compensating for their higher spin inertia and making high-speed turn touchier.
+            float speedTurnScale = 1.0f + 0.35f * speedNorm;
+            float turnStrength = -disc.Turn * 0.0072f * speedTurnScale;
 
             // Fade: 0..5 -> nose-down / banking moment as speed drops or angle of attack climbs.
             float fadeStrength = MathF.Max(0f, disc.Fade) * 0.018f;

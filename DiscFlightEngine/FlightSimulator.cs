@@ -54,6 +54,142 @@ namespace DiscFlightEngine
             return SimulateFrom(initialState, disc, stepIntervalSec, maxDurationSec, minHeightY, windVelocity);
         }
 
+        /// <summary>
+        /// Simulates a deterministic flight line against a terrain <paramref name="groundSurface"/>,
+        /// optionally continuing through ground skips/bounces, rolling, and sliding until settled.
+        /// </summary>
+        public static IReadOnlyList<FlightPoint> CalculateLaunch(
+            ThrowParameters throwParams,
+            DiscProperties disc,
+            IGroundSurface groundSurface,
+            bool includeGroundPlay = true,
+            float stepIntervalSec = 1f / 120f,
+            float maxDurationSec = 25f,
+            Vector3 windVelocity = default)
+        {
+            if (groundSurface is null)
+            {
+                throw new ArgumentNullException(nameof(groundSurface));
+            }
+
+            Validation.RequirePositiveUpTo(stepIntervalSec, 0.1f, nameof(stepIntervalSec));
+            Validation.RequirePositiveUpTo(maxDurationSec, 120f, nameof(maxDurationSec));
+            Validation.RequireFinite(windVelocity, nameof(windVelocity));
+
+            var profile = AerodynamicProfile.FromDiscProperties(disc);
+            var groundProfile = new GroundPlaySimulator.GroundProfile(disc);
+
+            int maxSteps = (int)MathF.Ceiling(maxDurationSec / stepIntervalSec);
+            var points = new List<FlightPoint>(Math.Min(maxSteps + 1, 2048));
+
+            DiscState current = DiscState.FromThrow(throwParams);
+            float elapsed = 0f;
+            points.Add(new FlightPoint(elapsed, current, FlightPhase.Airborne));
+
+            int bounceCount = 0;
+
+            for (int i = 0; i < maxSteps; i++)
+            {
+                DiscState prev = current;
+                float prevElapsed = elapsed;
+                GroundSample prevGround = groundSurface.Sample(prev.Position.X, prev.Position.Z);
+                Vector3 prevUp = Vector3.Normalize(Vector3.Transform(Vector3.UnitY, prev.Orientation));
+                float prevFloorY = prevGround.HeightY + GroundPlaySimulator.ComputeGroundClearance(
+                    prevUp,
+                    prevGround.Normal,
+                    groundProfile.RadiusM);
+
+                current = StepInternal(prev, profile, stepIntervalSec, windVelocity);
+                elapsed += stepIntervalSec;
+
+                GroundSample curGround = groundSurface.Sample(current.Position.X, current.Position.Z);
+                Vector3 curUp = Vector3.Normalize(Vector3.Transform(Vector3.UnitY, current.Orientation));
+                float curFloorY = curGround.HeightY + GroundPlaySimulator.ComputeGroundClearance(
+                    curUp,
+                    curGround.Normal,
+                    groundProfile.RadiusM);
+
+                if (current.Position.Y <= curFloorY && elapsed > 0f)
+                {
+                    float abovePrev = prev.Position.Y - prevFloorY;
+                    float belowCurr = curFloorY - current.Position.Y;
+                    float crossT = Clamp(abovePrev / MathF.Max(1e-5f, abovePrev + belowCurr), 0f, 1f);
+
+                    Vector3 hitPos = Vector3.Lerp(prev.Position, current.Position, crossT);
+                    GroundSample hitGround = groundSurface.Sample(hitPos.X, hitPos.Z);
+                    Quaternion hitOri = Quaternion.Normalize(Quaternion.Slerp(prev.Orientation, current.Orientation, crossT));
+                    Vector3 hitUp = Vector3.Normalize(Vector3.Transform(Vector3.UnitY, hitOri));
+                    hitPos.Y = hitGround.HeightY + GroundPlaySimulator.ComputeGroundClearance(
+                        hitUp,
+                        hitGround.Normal,
+                        groundProfile.RadiusM);
+
+                    Vector3 hitVel = Vector3.Lerp(prev.Velocity, current.Velocity, crossT);
+                    Vector3 hitAngVel = Vector3.Lerp(prev.AngularVelocity, current.AngularVelocity, crossT);
+                    float hitSpin = prev.SpinRateRadPerSec + (current.SpinRateRadPerSec - prev.SpinRateRadPerSec) * crossT;
+                    float hitTime = prevElapsed + stepIntervalSec * crossT;
+
+                    var hitState = new DiscState(hitPos, hitVel, hitOri, hitAngVel, hitSpin);
+
+                    if (!includeGroundPlay)
+                    {
+                        points.Add(new FlightPoint(hitTime, hitState, FlightPhase.Airborne));
+                        return points;
+                    }
+
+                    GroundPlaySimulator.TouchdownResult touchdown = GroundPlaySimulator.ResolveTouchdown(
+                        hitState,
+                        hitGround,
+                        groundProfile,
+                        ref bounceCount);
+
+                    if (touchdown.Action == GroundPlaySimulator.TouchdownAction.AirborneSkip)
+                    {
+                        current = touchdown.NextState;
+                        elapsed = hitTime;
+                        points.Add(new FlightPoint(elapsed, current, FlightPhase.Airborne));
+                        continue;
+                    }
+
+                    points.Add(new FlightPoint(
+                        hitTime,
+                        hitState,
+                        touchdown.Action == GroundPlaySimulator.TouchdownAction.Roll
+                            ? FlightPhase.Rolling
+                            : FlightPhase.Sliding));
+
+                    if (touchdown.Action == GroundPlaySimulator.TouchdownAction.Roll)
+                    {
+                        GroundPlaySimulator.SimulateRolling(
+                            points,
+                            hitState,
+                            groundProfile,
+                            groundSurface,
+                            hitTime,
+                            stepIntervalSec,
+                            maxDurationSec);
+                    }
+                    else
+                    {
+                        GroundPlaySimulator.SimulateSliding(
+                            points,
+                            hitState,
+                            groundProfile,
+                            groundSurface,
+                            hitTime,
+                            stepIntervalSec,
+                            maxDurationSec);
+                    }
+
+                    return points;
+                }
+
+                points.Add(new FlightPoint(elapsed, current, FlightPhase.Airborne));
+            }
+
+            return points;
+        }
+
         private static IReadOnlyList<FlightPoint> SimulateFrom(
             DiscState initialState,
             DiscProperties disc,
@@ -193,8 +329,11 @@ namespace DiscFlightEngine
                     Vector3 lateralAxis = lateralRaw / MathF.Sqrt(lateralLenSq);
 
                     // Speed ratio and angle of attack govern high-speed Turn vs. low-speed / stall Fade.
+                    // Allow high-speed turn to scale uncapped with speedRatio^2 (bounded only for extreme safety)
+                    // and couple turn to angle of attack: nose-down/low-alpha sharpens turn, nose-up suppresses it.
                     float speedRatio = speed / profile.ReferenceSpeedMps;
-                    float highSpeedWeight = Clamp(speedRatio * speedRatio, 0f, 1.35f);
+                    float alphaTurnFactor = Clamp(1.0f - 2.2f * sinAlpha, 0.25f, 1.45f);
+                    float highSpeedWeight = Clamp(speedRatio * speedRatio, 0f, 4.5f) * alphaTurnFactor;
 
                     float speedDeficit = MathF.Max(0f, 1.05f - speedRatio);
                     float lowSpeedWeight = Clamp(

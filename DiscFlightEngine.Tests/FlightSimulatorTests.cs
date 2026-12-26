@@ -249,4 +249,134 @@ public class FlightSimulatorTests
 
         Assert.True(driverDist > putterDist, $"Expected driver ({driverDist:F1}m) > putter ({putterDist:F1}m)");
     }
+
+    private static float MaxRightBankSin(System.Collections.Generic.IReadOnlyList<FlightPoint> flight)
+    {
+        return flight.Max(p =>
+        {
+            Vector3 up = Vector3.Normalize(Vector3.Transform(Vector3.UnitY, p.State.Orientation));
+            Vector3 horizVel = new Vector3(p.State.Velocity.X, 0f, p.State.Velocity.Z);
+            if (horizVel.LengthSquared() < 1e-6f) return 0f;
+            Vector3 right = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, horizVel));
+            return Vector3.Dot(up, right);
+        });
+    }
+
+    [Fact]
+    public void UnderstableDriverThrownFlatAtHighSpeed_FlipsOverAggressivelyRight()
+    {
+        var understableDriver = new DiscProperties(speed: 11, glide: 6, turn: -3f, fade: 1.5f);
+        var flatRip = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: 11f * MathF.PI / 180f,
+            hyzerAngleRad: 0f,
+            noseAngleRad: 0f,
+            speedMps: 28f,
+            spinRateRadPerSec: -107.8f);
+
+        var flight = FlightSimulator.CalculateLaunch(flatRip, understableDriver);
+        var landing = flight[flight.Count - 1].State.Position;
+        float maxRightBankSin = MaxRightBankSin(flight);
+
+        // Should flip past 40 deg anhyzer (sin(40 deg) ~= 0.643) and finish well right (+X).
+        Assert.True(maxRightBankSin > 0.64f, $"Expected steep anhyzer bank > 40 deg (sin > 0.64), got sin = {maxRightBankSin:F3}");
+        Assert.True(landing.X > 12f, $"Expected burned-over landing well right (+X > 12m), got X = {landing.X:F1}m, Z = {landing.Z:F1}m");
+    }
+
+    [Fact]
+    public void HyzerFlip_CleanHyzerCarriesStraighterAndFartherThanFlatBurnOver()
+    {
+        var understableDriver = new DiscProperties(speed: 11, glide: 6, turn: -3f, fade: 1.5f);
+
+        var flatRip = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: 11f * MathF.PI / 180f,
+            hyzerAngleRad: 0f,
+            noseAngleRad: 0f,
+            speedMps: 28f,
+            spinRateRadPerSec: -107.8f);
+
+        var hyzerFlip = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: 11f * MathF.PI / 180f,
+            hyzerAngleRad: 26f * MathF.PI / 180f,
+            noseAngleRad: 0f,
+            speedMps: 28f,
+            spinRateRadPerSec: -107.8f);
+
+        var flatLanding = FlightSimulator.CalculateLaunch(flatRip, understableDriver).Last().State.Position;
+        var hyzerLanding = FlightSimulator.CalculateLaunch(hyzerFlip, understableDriver).Last().State.Position;
+
+        float flatSpread = MathF.Abs(flatLanding.X) / MathF.Max(1f, flatLanding.Z);
+        float hyzerSpread = MathF.Abs(hyzerLanding.X) / MathF.Max(1f, hyzerLanding.Z);
+
+        Assert.True(hyzerLanding.Z > flatLanding.Z,
+            $"Expected hyzer-flip Z ({hyzerLanding.Z:F1}m) > flat burn-over Z ({flatLanding.Z:F1}m)");
+        Assert.True(hyzerSpread < flatSpread,
+            $"Expected hyzer-flip lateral/distance ratio ({hyzerSpread:F3}, X={hyzerLanding.X:F1}m, Z={hyzerLanding.Z:F1}m) < flat burn-over ({flatSpread:F3}, X={flatLanding.X:F1}m, Z={flatLanding.Z:F1}m)");
+    }
+
+    [Fact]
+    public void NoseDownRelease_TurnsMoreThanNoseUpAtHighSpeed()
+    {
+        var fairway = new DiscProperties(speed: 7, glide: 6, turn: -2.5f, fade: 1f);
+        float launchRad = 12f * MathF.PI / 180f;
+
+        var noseDown = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: launchRad,
+            hyzerAngleRad: 0f,
+            noseAngleRad: -3f * MathF.PI / 180f,
+            speedMps: 25f,
+            spinRateRadPerSec: -96.25f);
+
+        var noseUp = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: launchRad,
+            hyzerAngleRad: 0f,
+            noseAngleRad: 5f * MathF.PI / 180f,
+            speedMps: 25f,
+            spinRateRadPerSec: -96.25f);
+
+        float downBankSin = MaxRightBankSin(FlightSimulator.CalculateLaunch(noseDown, fairway));
+        float upBankSin = MaxRightBankSin(FlightSimulator.CalculateLaunch(noseUp, fairway));
+
+        Assert.True(downBankSin > upBankSin + 0.10f,
+            $"Expected nose-down peak anhyzer sin ({downBankSin:F3}) > nose-up ({upBankSin:F3}) + 0.10");
+    }
+
+    [Fact]
+    public void HigherSpinRate_ResistsTurningOver()
+    {
+        var understableDriver = new DiscProperties(speed: 11, glide: 6, turn: -3f, fade: 1.5f);
+
+        var lowSpin = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: 11f * MathF.PI / 180f,
+            hyzerAngleRad: 0f,
+            noseAngleRad: 0f,
+            speedMps: 26f,
+            spinRateRadPerSec: -75f);
+
+        var highSpin = new ThrowParameters(
+            releasePosition: new Vector3(0f, 1.5f, 0f),
+            aimYawRad: 0f,
+            launchAngleRad: 11f * MathF.PI / 180f,
+            hyzerAngleRad: 0f,
+            noseAngleRad: 0f,
+            speedMps: 26f,
+            spinRateRadPerSec: -130f);
+
+        float lowSpinBankSin = MaxRightBankSin(FlightSimulator.CalculateLaunch(lowSpin, understableDriver));
+        float highSpinBankSin = MaxRightBankSin(FlightSimulator.CalculateLaunch(highSpin, understableDriver));
+
+        Assert.True(lowSpinBankSin > highSpinBankSin + 0.15f,
+            $"Expected lower-spin peak anhyzer sin ({lowSpinBankSin:F3}) > high-spin ({highSpinBankSin:F3}) + 0.15");
+    }
 }
